@@ -1,5 +1,7 @@
 # Codex Provider History Repair
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 Repair missing Codex Desktop conversation history after changing the active
 provider or `model_provider`.
 
@@ -49,7 +51,7 @@ The script uses only Python standard library modules.
 Clone this repository into your Codex skills directory:
 
 ```powershell
-git clone https://github.com/<your-user>/codex-provider-history-repair.git C:\Users\<you>\.codex\skills\codex-provider-history-repair
+git clone https://github.com/Departure-love/codex-provider-history-repair.git C:\Users\<you>\.codex\skills\codex-provider-history-repair
 ```
 
 Restart Codex Desktop or reload skills, then ask Codex to repair provider
