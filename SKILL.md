@@ -1,104 +1,155 @@
 ---
 name: codex-provider-history-repair
-description: Repair Codex Desktop conversation history after changing provider/model_provider. Use when history, all-project conversations, workspace threads, projectless chats, or old Codex sessions disappear after switching provider, editing provider config, migrating from openai/cliproxyapi/custom, or when session_index.jsonl, state_5.sqlite, rollout JSONL first-line session_meta, or .codex-global-state.json need to be synchronized.
+description: Safely repair Codex Desktop conversation history after switching any model_provider. Use when old tasks, all-project conversations, workspace threads, or projectless chats disappear; when both root and sqlite state_5.sqlite files exist; or when SQLite, rollout session_meta, session_index.jsonl, and optional global-state metadata must be synchronized without changing chat bodies.
 ---
 
 # Codex Provider History Repair
 
-## Core Rule
+## Safety Invariants
 
-Do not restore threads to their old provider. Codex Desktop filters visible threads by the current provider. The correct repair is to migrate user-visible main threads to the current provider and synchronize both storage layers:
+- Treat provider IDs as opaque, case-sensitive values. Never hard-code a
+  migration direction or provider allowlist.
+- Migrate visible user main tasks to the current provider; do not restore each
+  task to its historical provider.
+- Never choose the root or `sqlite/` state database merely because it exists,
+  has newer timestamps, or resembles the other database.
+- Preserve every rollout byte after the first line and verify its length and
+  SHA-256 after replacement.
+- A dry-run may run while Codex is open. Apply may run only after Codex Desktop
+  is fully exited, from an external terminal.
+- Fail closed on database ambiguity/corruption, split histories, invalid
+  rollout or index metadata, an empty user-main-task set, or provider conflicts.
+- Do not modify `.codex-global-state.json` unless the user explicitly opts in.
 
-- `state_5.sqlite`: `threads.model_provider`
-- rollout JSONL first line: `session_meta.payload.model_provider`
-- `session_index.jsonl`: user main thread index
-- `.codex-global-state.json`: workspace/projectless hints when present
+## Required Workflow
 
-Always preserve chat body lines. Only edit SQLite metadata, index files, global-state mappings, and the first JSONL line of each rollout.
+1. Inspect the app layer while Codex is open.
+   - Call `codex_app.list_threads` first when available.
+   - Record the current user task ID. It is the strongest active-database and
+     provider signal.
+   - Record one old title or task ID for verification.
 
-## Workflow
-
-1. Inspect current state:
-   - Use `codex_app.list_threads` first if available to see what the app can actually list.
-   - Query `state_5.sqlite` for non-archived user main thread provider counts.
-   - Check `session_index.jsonl` line count and JSON validity.
-
-2. Identify user main threads only:
-   - Include rows where `archived = 0`.
-   - Include `source in ('vscode', 'cli')`.
-   - Include `thread_source is null or thread_source = 'user'`.
-   - Exclude subagent, guardian, reviewer, and internally spawned threads.
-
-3. Determine the target provider:
-   - Default: newest non-archived user main thread's `model_provider`.
-   - If the user explicitly says the current provider, pass it with `--target-provider`.
-   - Do not infer from older backup names like `provider-to-custom`; those describe past repairs, not necessarily the current provider.
-
-4. Run the bundled script in dry-run mode:
+2. Run an initial dry-run:
 
 ```powershell
-python C:\Users\tianle\.codex\skills\codex-provider-history-repair\scripts\repair_codex_provider_history.py --codex-home C:\Users\tianle\.codex
+python C:\Users\<you>\.codex\skills\codex-provider-history-repair\scripts\repair_codex_provider_history.py `
+  --codex-home C:\Users\<you>\.codex `
+  --active-thread-id <current-task-id>
 ```
 
-5. If the dry-run target and counts look right, apply:
+3. Review the JSON.
+   - Confirm `state_db` and `state_db_selection`.
+   - Inspect every candidate `quick_check`,
+     `threads_not_in_selected_db`, and `differing_threads` value.
+   - Confirm `target_provider` and `target_provider_source` match the provider
+     currently configured for Codex.
+   - Require empty `database_errors`, `rollout_errors`,
+     `session_index_errors`, and `global_state_errors`.
+   - Review every warning. Similar unknown provider IDs may be typos.
+   - `safe_to_apply: true` is only a preflight result; it is not proof that the
+     human choices are correct or that Codex is closed.
+   - If planning returns `mode: "error"`, inspect the top-level `error`; the
+     detailed candidate/error arrays exist only after a plan is built.
+
+4. Resolve ambiguity rather than guessing.
+   - With two readable databases, automatic selection requires the current task
+     ID to occur in exactly one.
+   - If no task ID uniquely identifies the active database, independently
+     verify it and pass `--state-db`.
+   - If the current task exists in both databases, require `--state-db`.
+   - An unreadable canonical candidate blocks automatic mode. Explicit
+     `--state-db` may acknowledge it, but readable split histories still block.
+   - This script never merges database rows.
+   - If active/config/newest provider signals conflict, require the exact
+     `--target-provider`.
+
+5. Fully exit Codex Desktop. Do not apply from the active Codex task.
+
+6. In an external terminal, rerun the identical dry-run. The script does not
+   use a saved plan token, so this post-exit run must be reviewed again.
+
+7. Without reopening Codex, apply with the same selectors:
 
 ```powershell
-python C:\Users\tianle\.codex\skills\codex-provider-history-repair\scripts\repair_codex_provider_history.py --codex-home C:\Users\tianle\.codex --apply
+python C:\Users\<you>\.codex\skills\codex-provider-history-repair\scripts\repair_codex_provider_history.py `
+  --codex-home C:\Users\<you>\.codex `
+  --active-thread-id <current-task-id> `
+  --apply `
+  --confirm-app-closed
 ```
 
-Use an explicit provider when needed:
+`--confirm-app-closed` is a user assertion, not automatic process detection.
+Never pass it while Codex Desktop is running.
+
+8. Reopen and verify.
+   - Call `codex_app.list_threads` and find the old task.
+   - Call `codex_app.read_thread` for one important restored task.
+   - Exit Codex again and repeat the dry-run. Expect one provider bucket,
+     `sqlite_updates: 0`, `rollout_updates: 0`, and no errors.
+
+## Explicit Overrides
+
+Explicit database/provider selection must also begin with dry-run:
 
 ```powershell
-python C:\Users\tianle\.codex\skills\codex-provider-history-repair\scripts\repair_codex_provider_history.py --codex-home C:\Users\tianle\.codex --target-provider openai --apply
+python .\scripts\repair_codex_provider_history.py `
+  --codex-home C:\Users\<you>\.codex `
+  --state-db C:\Users\<you>\.codex\state_5.sqlite `
+  --target-provider custom
 ```
 
-6. Verify using the app layer:
-   - Call `codex_app.list_threads` and confirm old threads appear.
-   - Search for a known old title or thread id.
-   - Read one important restored thread with `codex_app.read_thread` when available.
-   - Also verify SQLite counts: all user main threads should share the target provider.
+After Codex is closed, rerun that command and only then append
+`--apply --confirm-app-closed`.
 
-## Script Behavior
+Provider signals, when they agree, are considered in this order: explicit
+target, active-task provider, top-level `config.toml` provider, newest selected
+user-main-task provider. Conflicting non-explicit signals require an explicit
+target. Exact-case mismatches are errors; similar unknown explicit IDs are
+reported as warnings because valid provider IDs remain opaque.
 
-The script:
+## Optional Global-State Merge
 
-- Creates a backup under `.codex/thread_restore_backups/<timestamp>-provider-history-repair`.
-- Backs up `state_5.sqlite`, WAL/SHM files, `session_index.jsonl`, and `.codex-global-state.json`.
-- Writes `rollout_first_lines_before_provider_to_<provider>.jsonl` with every original first line.
-- Updates only user main threads, not subagents or archived sessions.
-- Rebuilds `session_index.jsonl` from user main threads.
-- Updates both top-level and nested global-state project/workspace hint fields.
+The default leaves `.codex-global-state.json` byte-for-byte unchanged. Add
+`--merge-global-state` to both dry-run and apply only when its hints need repair.
 
-## Validation SQL
+The opt-in merge updates only IDs already evidenced by existing projectless or
+workspace-hint state. It preserves unrelated records and ordering, does not
+classify every task with a `cwd` as projectless, and does not infer saved
+workspace roots from projectless evidence alone.
 
-Use this query to check the important provider distribution:
+## Repair Scope
 
-```powershell
-@'
-import sqlite3, json
-con = sqlite3.connect(r"C:\Users\tianle\.codex\state_5.sqlite")
-con.row_factory = sqlite3.Row
-rows = [dict(r) for r in con.execute("""
-select model_provider, count(*) c
-from threads
-where archived=0
-  and source in ('vscode','cli')
-  and (thread_source is null or thread_source='user')
-group by model_provider
-order by model_provider
-""")]
-print(json.dumps(rows, ensure_ascii=False, indent=2))
-con.close()
-'@ | python -
+Include only rows matching:
+
+```sql
+archived = 0
+and source in ('vscode', 'cli')
+and (thread_source is null or thread_source = 'user')
 ```
 
-Expected after repair: one provider bucket for user main threads, matching the current provider.
+Synchronize:
 
-## Common Failure
+- selected `state_5.sqlite`: `threads.model_provider`;
+- rollout first-line `session_meta.payload.model_provider`;
+- `session_index.jsonl` by non-destructive ID merge;
+- global-state hints only with `--merge-global-state`.
 
-If `session_index.jsonl` looks correct but `codex_app.list_threads` still shows only current/new threads, provider synchronization is incomplete. Recheck both:
+## Script Guarantees
 
-- `threads.model_provider`
-- first line of each rollout JSONL
+Preflight runs `PRAGMA quick_check`, compares split-database IDs and shared-row
+metadata, validates rollout type/ID/path/regular-file status, and validates every
+existing index line. Rollout paths must be non-symlink files under `sessions` or
+`archived_sessions`.
 
-Both must match the current provider for user main threads.
+Apply creates an online SQLite backup, exact base64 first-line records, and full
+copies of every rollout that will change. After `BEGIN IMMEDIATE`, it rechecks
+the complete task plan fingerprint. It preserves unrelated index IDs, order,
+and extra fields, and it does not replace valid existing index names/timestamps
+with empty database metadata.
+
+Before commit it verifies SQLite providers, rollout metadata, and rollout body
+hashes. A pre-commit failure rolls back SQLite and restores modified files from
+their backups. After a successful commit it performs no fallible reads and does
+not attempt a misleading file rollback.
+
+Keep the generated backup until app-layer verification succeeds.

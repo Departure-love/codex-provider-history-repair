@@ -1,4 +1,4 @@
 interface:
   display_name: "Codex Provider History Repair"
-  short_description: "Repair Codex Desktop history after provider changes."
-  default_prompt: "Repair Codex Desktop conversation history after a provider change by syncing thread provider metadata, rollout first lines, and session indexes."
+  short_description: "Safely restore history across provider switches"
+  default_prompt: "Use $codex-provider-history-repair to safely restore Codex Desktop conversations after switching between any configured providers."
